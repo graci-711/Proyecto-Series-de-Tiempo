@@ -422,3 +422,75 @@ pruebas_nuevas <- do.call(
 print(pruebas_nuevas)
 #Este modelo mejora la dependencia a corto plazo, pero su AIC es levemente mayor que el de modelo 2
 #queda pendiente estudiar el coeificente SAR
+
+#Regresión con errores modelados en un ARMA
+# Tendencia temporal y mes del año
+datos_reg <- data.frame(
+  tendencia = seq_along(entreno_log),
+  mes = factor(
+    as.integer(cycle(entreno_log)),
+    levels = 1:12
+  )
+)
+
+# Matriz de regresores:
+# (1 tendencia + 11 variables mensuales)
+X_reg <- model.matrix(
+  ~ tendencia + mes,
+  data = datos_reg
+)[, -1, drop = FALSE]
+
+dim(X_reg)
+colnames(X_reg)
+
+
+#modelo
+modelo_reg_11 <- forecast::Arima(
+  entreno_log,
+  order = c(1, 0, 1),
+  seasonal = list(
+    order = c(0, 0, 0),
+    period = 12
+  ),
+  xreg = X_reg,
+  include.mean = TRUE,
+  include.drift = FALSE,
+  method = "ML"
+)
+
+summary(modelo_reg_11)
+
+#Diagnostico de residuos
+forecast::checkresiduals(
+  modelo_reg_11,
+  lag = 24
+)
+
+forecast::checkresiduals(
+  modelo_reg_11,
+  lag = 24
+)
+
+#Ljung-Box
+rezagos_reg <- c(6, 12, 18, 24, 36)
+
+pruebas_reg <- data.frame(
+  rezago = rezagos_reg,
+  p_value = sapply(rezagos_reg, function(h) {
+    Box.test(
+      residuals(modelo_reg_11),
+      lag = h,
+      type = "Ljung-Box",
+      fitdf = 2
+    )$p.value
+  })
+)
+
+print(pruebas_reg)
+
+#ACF residuos
+acf(
+  residuals(modelo_reg_11),
+  lag.max = 36,
+  main = "ACF residuos - Regresion ARMA(1,1)"
+)
