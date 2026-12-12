@@ -4,7 +4,7 @@ library(tidyverse)
 
 # CARGA DE DATOS ----------------------------------------------------------
 #file.choose()
-datos <- read.xlsx("C:/Users/Graciela/OneDrive/Escritorio/Proyecto series/CEN.xlsx")
+datos <- read.xlsx("CEN.xlsx")
 colnames(datos)[2] <- "GDE (GWh)"
 datos <- datos[-1]
 
@@ -52,11 +52,11 @@ plot(resumen_mensual$MES, resumen_mensual$promedio,
      ylab = "Generación eléctrica promedio (GWh)",
      col = "steelblue",
      lwd = 2)
-# Se puede observar que el pick de la generación eléctrica se alcanza en los meses
+# Se puede observar que el máximo de la generación eléctrica se alcanza en los meses
 # de Diciembre  y al contrario en el mes de Febrero se alcanza el punto más bajo de
 # generación.
 
-# Box-plot por cada mes con respectoa a todos los años
+# Box-plot por cada mes con respecto a todos los años
 boxplot(
   `GDE (GWh)` ~ factor(MES, levels = 1:12),
   data = datos,
@@ -80,15 +80,15 @@ plot(energia,
   col = "red")
 
 # Aqui se observa una tendencia, la cual habría que quitar -> posible solución diferenciar.
-# Para intentar que sea una serie estacional, según las recomendaciones del profe como máximo
+# Para intentar que sea una serie estacionaria, según las recomendaciones del profe como máximo
 # diferenciar dos veces.
 
 ## Definimos la parte que quedará en entreno y validación según lo indica en el correo de aprobación
 ## del proyecto
 base_entreno <- datos[datos$AÑO <= 2023,]
-entreno <- window(energia, end = c(2023, 12))      # Son variables tipo calendario y no vector
+entreno <- window(energia, end = c(2023, 12))      # Serie mensual de entrenamiento
 base_validacion <- datos[datos$AÑO >= 2024,]
-validacion <- window(energia, start = c(2024, 1))  # Son variabel tipo calendario y no vector
+validacion <- window(energia, start = c(2024, 1))  # Serie mensual de validación
 #Se tiene una partición de 90.48% para entrenamiento y un 9.52% de validación
 #Esta decisión se respalda en la ventaja al interpretar 2 ciclos completos. 
 
@@ -101,7 +101,7 @@ stopifnot(
   length(validacion) == nrow(base_validacion)
 )
 
-## Análisis preeliminar del acf (para ver la persistencia)
+## Análisis preliminar del acf (para ver la persistencia)
 acf(as.numeric(entreno),
     lag.max = 48,
     main = "Autocorrelación de la generación eléctrica mensual",
@@ -118,7 +118,7 @@ pacf(as.numeric(entreno),
      ylab = "Autocorrelación parcial",
      col = "steelblue",
      lwd = 2)
-# No mucho que comentar :)
+# Miramos los primeros rezagos junto con la ACF.
 
 # Periodograma
 spec.pgram(as.numeric(entreno), detrend = TRUE,xlab = "Frecuencia (ciclos por mes)")
@@ -131,9 +131,9 @@ abline(v = 6/12, col = "red", lty = 2)
 # Mirando el periodograma se puede observar un patrón en un periodo o ciclos de 12 meses
 # Separando por cada ventana, se logra apreciar un patrón que se repite
 
-# Analizar si una transformación quita la tendencia
+# Analizar si conviene transformar para estabilizar la varianza
 lambda <- forecast::BoxCox.lambda(entreno, method = "guerrero");lambda
-# Es bastante a cercano lo cual indica que logaritmo sea una opción viable
+# Lambda es cercano a 0 (0.028), por lo que el logaritmo es una opción viable
 
 entreno_lambda  <- forecast::BoxCox(entreno, lambda = lambda)
 entreno_log <- forecast::BoxCox(entreno, lambda = 0)
@@ -158,18 +158,18 @@ plot(energia_log,
      ylab = "Generación eléctrica (GWh)",
      col = "red")
 acf(as.numeric(entreno_log), lag.max = 48)
-# Si bien el acf se comporta igual ahora al menos con esa transformación logramos
-# reducir la varianza del promedio anual.
+# Si bien la ACF sigue mostrando persistencia, con el logaritmo podemos mirar
+# cómo cambia la dispersión dentro de cada año.
 
 # ESTACIONARIDAD
-# Podemos diferenciar, siempre primero haciendo el estacional (D) antes que el regular (d):
+# Probamos primero la diferencia estacional (D) y luego miramos la regular (d).
 # Según el periodograma se puede observar que este es un patrón estacional de 12 meses
 entreno_d12 <- diff(entreno_log, lag = 12)
 
 par(mfrow = c(2, 1))
 plot(entreno_d12, main = "Log de la generación: diferencia a 12 meses",
      ylab = "Diferencia en log")
-# Si bien se ven rachas, buscamos que se estacionaria, es decir, que oscile cercano a un valor
+# Si bien se ven rachas, buscamos que sea estacionaria, es decir, que oscile cercano a un valor
 # y se puede observar que así, aunque repetiendo que existen picos, pero no como en la versión
 # original (sin diferenciar)
 acf(as.numeric(entreno_d12), lag.max = 48,
@@ -205,8 +205,8 @@ pruebas_diferenciacion <- data.frame(
   )
 )
 print(pruebas_diferenciacion)
-#ADF y KPSS discrepan en aplicar diferenciación regular, esto es posible
-#por la distinta sensibilidad a la persistencia en los test.
+#ADF sugiere d=0 y KPSS sugiere d=1. OCSB sugiere D=0 en ambas pruebas.
+#Por eso también tiene sentido probar una regresión con tendencia.
 
 #comparación de diferencias visualmente
 dif_regular <- diff(entreno_log, lag = 1)
@@ -264,8 +264,8 @@ tabla_aicc <- data.frame(
 )
 tabla_aicc$delta_AICc <- tabla_aicc$AICc - min(tabla_aicc$AICc)
 print(tabla_aicc)
-#Entre el modelo 1 y 2, el que mejor rendimiento tiene (AICc)es el modelo 2 pero hay que revisar la posible
-#la falta de diferenciación.
+#Entre el modelo 1 y 2, el modelo 2 tiene menor AICc, pero hay que revisar
+#el coeficiente estacional cercano a 1.
 
 #Diagnostico de residuos, para los 3 modelos
 #checkresiduals muestra residuos, ACF y Ljung-Box en un rezago dado.
@@ -274,7 +274,7 @@ forecast::checkresiduals(modelo_2, lag = 24)
 forecast::checkresiduals(modelo_3, lag = 24)
 
 
-#Test Box-Ljung para rezagos 6,12,18,24 y 26
+#Test Box-Ljung para rezagos 6,12,18,24 y 36
 
 # LJUNG-BOX EN DISTINTOS REZAGOS
 
@@ -310,7 +310,7 @@ pruebas_ljung <- do.call(
 )
 
 print(pruebas_ljung)
-#El modelo 2 y 3 tienen un mejor comportamiento que M1, pero aún se presenta dependencia a corto plaz
+#El modelo 2 y 3 tienen un mejor comportamiento que M1, pero aún se presenta dependencia a corto plazo
 #al menos, hasta el rezago 6
 
 
@@ -420,8 +420,8 @@ pruebas_nuevas <- do.call(
 )
 
 print(pruebas_nuevas)
-#Este modelo mejora la dependencia a corto plazo, pero su AIC es levemente mayor que el de modelo 2
-#queda pendiente estudiar el coeificente SAR
+#M5 mejora el diagnóstico a corto plazo y su AICc es menor que el de M2 (por 8 puntos).
+#M4 y M5 quedan muy cerca en AICc. En M5 queda pendiente estudiar el coeficiente SAR cercano a 1.
 
 #Regresión con errores modelados en un ARMA
 # Tendencia temporal y mes del año
@@ -494,3 +494,74 @@ acf(
   lag.max = 36,
   main = "ACF residuos - Regresion ARMA(1,1)"
 )
+
+# INTERVENCIÓN EN MARZO DE 2010 
+# Pulso de un mes en entrenamiento. Conservamos la generación observada.
+pulso <- cbind(marzo_2010 = as.integer(base_entreno$AÑO == 2010 & base_entreno$MES == 3))
+stopifnot(sum(pulso) == 1, nrow(pulso) == length(entreno_log))
+
+modelo_5_pulso <- forecast::Arima(
+  entreno_log, order = c(0, 1, 2),
+  seasonal = list(order = c(1, 0, 1), period = 12),
+  xreg = pulso, include.drift = FALSE, method = "ML"
+)
+modelo_reg_pulso <- forecast::Arima(
+  entreno_log, order = c(1, 0, 1), xreg = cbind(X_reg, pulso),
+  include.mean = TRUE, method = "ML"
+)
+
+# Comparamos AICc dentro de cada par con igual diferenciación.
+ajustes <- list(M5 = modelo_5, M5_pulso = modelo_5_pulso,
+                Reg = modelo_reg_11, Reg_pulso = modelo_reg_pulso)
+print(sapply(ajustes, function(m) m$aicc))
+for (m in list(M5_pulso = modelo_5_pulso, Reg_pulso = modelo_reg_pulso)) {
+  beta <- coef(m)["marzo_2010"]
+  print(c(beta = unname(beta), error_estandar = sqrt(m$var.coef["marzo_2010", "marzo_2010"]),
+          porcentaje = unname(100 * expm1(beta))))
+}
+
+# Blancura de los residuos desde los primeros rezagos.
+# Restamos los parámetros AR y MA, incluidos los estacionales.
+for (nombre in names(ajustes)) {
+  m <- ajustes[[nombre]]
+  print(data.frame(modelo = nombre, rezago = rezagos,
+    p_Ljung_Box = sapply(rezagos, function(h)
+      Box.test(residuals(m), lag = h, type = "Ljung-Box",
+               fitdf = sum(m$arma[1:4]))$p.value)))
+}
+
+# ACF de residuos al cuadrado antes y después, con la misma escala.
+acf_cuadrados <- lapply(ajustes, function(m)
+  acf(as.numeric(residuals(m))^2, lag.max = 36, plot = FALSE))
+limite <- max(0.2, abs(unlist(lapply(acf_cuadrados, function(a) a$acf[-1]))))
+par_anterior <- par(mfrow = c(2, 2))
+for (nombre in names(acf_cuadrados)) {
+  a <- acf_cuadrados[[nombre]]
+  plot(a, xlim = c(1, 36), ylim = c(-limite, limite),
+       main = paste("Residuos al cuadrado:", nombre), xlab = "Rezago (meses)")
+  print(data.frame(modelo = nombre, rezago = c(1, 6, 12, 24),
+                   acf_cuadrados = as.numeric(a$acf)[c(1, 6, 12, 24) + 1]))
+}
+par(par_anterior)
+
+# M2 y M5 con el mismo pulso: ¿sigue haciendo falta el MA(2)?
+modelo_2_pulso <- forecast::Arima(
+  entreno_log, order = c(0, 1, 1),
+  seasonal = list(order = c(1, 0, 1), period = 12),
+  xreg = pulso, include.drift = FALSE, method = "ML"
+)
+sarima_pulso <- list(M2 = modelo_2_pulso, M5 = modelo_5_pulso)
+aicc_pulso <- sapply(sarima_pulso, function(m) m$aicc)
+print(data.frame(modelo = names(aicc_pulso), AICc = aicc_pulso,
+                 delta_AICc = aicc_pulso - min(aicc_pulso)), row.names = FALSE)
+
+# Revisamos si queda dependencia corta al usar el MA(1).
+ljung_pulso <- data.frame(rezago = rezagos)
+for (nombre in names(sarima_pulso)) {
+  m <- sarima_pulso[[nombre]]
+  ljung_pulso[[nombre]] <- sapply(rezagos, function(h)
+    Box.test(residuals(m), lag = h, type = "Ljung-Box",
+             fitdf = sum(m$arma[1:4]))$p.value)
+}
+print(ljung_pulso)
+# M5 con pulso baja el AICc en 9.05 puntos y mejora el diagnóstico a 6 meses.
