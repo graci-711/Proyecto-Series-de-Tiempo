@@ -565,3 +565,34 @@ for (nombre in names(sarima_pulso)) {
 }
 print(ljung_pulso)
 # M5 con pulso baja el AICc en 9.05 puntos y mejora el diagnóstico a 6 meses.
+
+# REGRESIÓN CON ERRORES ARMA(1,2) -----------------------------------------
+# Mantenemos la tendencia y los efectos mensuales en los dos ajustes.
+modelo_reg_12 <- forecast::Arima(
+  entreno_log, order = c(1, 0, 2), xreg = X_reg,
+  include.mean = TRUE, method = "ML"
+)
+modelo_reg_12_pulso <- forecast::Arima(
+  entreno_log, order = c(1, 0, 2), xreg = cbind(X_reg, pulso),
+  include.mean = TRUE, method = "ML"
+)
+print(summary(modelo_reg_12))
+print(summary(modelo_reg_12_pulso))
+
+# Las cuatro regresiones tienen la misma diferenciación y muestra.
+regresiones <- list(Reg_11 = modelo_reg_11, Reg_11_pulso = modelo_reg_pulso,
+                    Reg_12 = modelo_reg_12, Reg_12_pulso = modelo_reg_12_pulso)
+aicc_reg <- sapply(regresiones, function(m) m$aicc)
+print(data.frame(modelo = names(aicc_reg), AICc = aicc_reg,
+                 delta_AICc = aicc_reg - min(aicc_reg)), row.names = FALSE)
+
+ljung_reg <- data.frame(rezago = rezagos)
+for (nombre in names(regresiones)) {
+  m <- regresiones[[nombre]]
+  ljung_reg[[nombre]] <- sapply(rezagos, function(h)
+    Box.test(residuals(m), lag = h, type = "Ljung-Box",
+             fitdf = sum(m$arma[1:4]))$p.value)
+}
+print(ljung_reg)
+forecast::checkresiduals(modelo_reg_12, lag = 24)
+forecast::checkresiduals(modelo_reg_12_pulso, lag = 24)
