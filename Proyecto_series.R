@@ -596,3 +596,162 @@ for (nombre in names(regresiones)) {
 print(ljung_reg)
 forecast::checkresiduals(modelo_reg_12, lag = 24)
 forecast::checkresiduals(modelo_reg_12_pulso, lag = 24)
+
+
+#PREDICCIÓN
+#regresores futuros
+datos_reg_futuro <- data.frame(
+  tendencia = seq.int(length(entreno_log) + 1L, length.out = h),
+  mes = factor(as.integer(cycle(validacion)), levels = 1:12)
+)
+
+X_reg_futuro <- model.matrix(
+  ~ tendencia + mes, data = datos_reg_futuro
+)[, -1, drop = FALSE]
+
+#dejamos el pulso en 0 para el futuro, pues es un evento puntual del pasado
+pulso_futuro <- matrix(
+  0L, nrow = h, ncol = 1,
+  dimnames = list(NULL, "marzo_2010")
+)
+X_reg_futuro_pulso <- cbind(X_reg_futuro, pulso_futuro)
+
+#verificamos que las columnas futuras coincidan con las del ajuste
+stopifnot(
+  identical(colnames(X_reg_futuro), colnames(X_reg)),
+  identical(
+    colnames(X_reg_futuro_pulso),
+    colnames(cbind(X_reg, pulso))
+  )
+)
+#Pronostico de los proximos 24 meses 
+pron_m5_log <- forecast::forecast(
+  modelo_5_pulso, h = h, xreg = pulso_futuro, level = 95
+)
+pron_reg_log <- forecast::forecast(
+  modelo_reg_12_pulso, h = h,
+  xreg = X_reg_futuro_pulso, level = 95
+)
+
+#regresamos de log(GWH) a GWH
+convertir_a_gwh <- function(pronostico_log) {
+  mu <- as.numeric(pronostico_log$mean)
+  li_log <- as.numeric(pronostico_log$lower[, 1])
+  ls_log <- as.numeric(pronostico_log$upper[, 1])
+  se_log <- (ls_log - li_log) / (2 * qnorm(0.975))
+  
+  data.frame(
+    pronostico_GWh = exp(mu + 0.5 * se_log^2),
+    LI_95_GWh = exp(li_log),
+    LS_95_GWh = exp(ls_log)
+  )
+}
+
+pron_m5 <- convertir_a_gwh(pron_m5_log)
+pron_reg <- convertir_a_gwh(pron_reg_log)
+real_GWh <- as.numeric(validacion)
+
+
+#metricas
+evaluar_validacion <- function(nombre, pron, real) {
+  error <- real - pron$pronostico_GWh
+  cubierto <- real >= pron$LI_95_GWh & real <= pron$LS_95_GWh
+  
+  data.frame(
+    Modelo = nombre,
+    RMSE_GWh = sqrt(mean(error^2)),
+    MAE_GWh = mean(abs(error)),
+    MAPE_pct = 100 * mean(abs(error / real)),
+    Cobertura_95_pct = 100 * mean(cubierto),
+    Meses_cubiertos = sum(cubierto),
+    Total_meses = length(real),
+    Ancho_promedio_IP95_GWh = mean(pron$LS_95_GWh - pron$LI_95_GWh)
+  )
+}
+
+metricas_validacion <- rbind(
+  evaluar_validacion("M5_pulso", pron_m5, real_GWh),
+  evaluar_validacion("Reg_12_pulso", pron_reg, real_GWh)
+)
+print(metricas_validacion, row.names = FALSE)
+
+#guardamos los datos
+fechas_validacion <- seq.Date(
+  from = as.Date("2024-01-01"), by = "month", length.out = h
+)
+
+predicciones_validacion <- data.frame(
+  Mes = format(fechas_validacion, "%Y-%m"),
+  Real_GWh = real_GWh,
+  M5_pronostico_GWh = pron_m5$pronostico_GWh,
+  M5_LI95_GWh = pron_m5$LI_95_GWh,
+  M5_LS95_GWh = pron_m5$LS_95_GWh,
+  Reg12_pronostico_GWh = pron_reg$pronostico_GWh,
+  Reg12_LI95_GWh = pron_reg$LI_95_GWh,
+  Reg12_LS95_GWh = pron_reg$LS_95_GWh
+)
+print(predicciones_validacion)
+
+
+
+#GRAFICO FINAL
+library(ggplot2)
+
+datos_grafico <- predicciones_validacion
+datos_grafico$Fecha <- as.Date(
+  paste0(datos_grafico$Mes, "-01")
+)
+
+grafico_predicciones <- ggplot(datos_grafico, aes(x = Fecha)) +
+  
+  # Generacion electrica observada
+  geom_line(
+    aes(y = Real_GWh, color = "Datos reales"),
+    linewidth = 1.1
+  ) +
+  
+  # Pronostico SARIMA M5 con pulso
+  geom_line(
+    aes(y = M5_pronostico_GWh, color = "SARIMA M5"),
+    linewidth = 1,
+    linetype = "dashed"
+  ) +
+  
+  # Pronostico regresion con errores ARMA(1,2)
+  geom_line(
+    aes(y = Reg12_pronostico_GWh, color = "Regresion ARMA(1,2)"),
+    linewidth = 1,
+    linetype = "dashed"
+  ) +
+  
+  scale_color_manual(
+    values = c(
+      "Datos reales" = "black",
+      "SARIMA M5" = "#2878B5",
+      "Regresion ARMA(1,2)" = "#D85A45"
+    )
+  ) +
+  
+  scale_x_date(
+    date_breaks = "3 months",
+    date_labels = "%b %Y"
+  ) +
+  
+  labs(
+    title = "Generacion electrica: valores reales y pronosticados",
+    subtitle = "Validacion: enero 2024 - diciembre 2025",
+    x = "Fecha",
+    y = "Generacion electrica (GWh)",
+    color = "Serie"
+  ) +
+  
+  theme_minimal(base_size = 12) +
+  theme(
+    legend.position = "bottom",
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    plot.title = element_text(face = "bold")
+  )
+
+print(grafico_predicciones)
+
+
