@@ -597,6 +597,282 @@ print(ljung_reg)
 forecast::checkresiduals(modelo_reg_12, lag = 24)
 forecast::checkresiduals(modelo_reg_12_pulso, lag = 24)
 
+#RESIDUOS DEL M5
+forecast::checkresiduals(
+  modelo_5_pulso,
+  lag = 36
+)
+
+# COMPARACION DE RESIDUOS DE LOS MODELOS M5 y regresión con ARMA(1,2)
+
+forecast::checkresiduals(modelo_5_pulso, lag = 36)
+forecast::checkresiduals(modelo_reg_12_pulso, lag = 36)
+
+modelos <- list(
+  M5_pulso = modelo_5_pulso,
+  Reg_12_pulso = modelo_reg_12_pulso
+)
+
+rezagos <- c(6, 12, 18, 24, 36)
+
+comparacion_ljung <- data.frame(rezago = rezagos)
+
+for (nombre in names(modelos)) {
+  m <- modelos[[nombre]]
+  
+  comparacion_ljung[[nombre]] <- sapply(
+    rezagos,
+    function(h) {
+      Box.test(
+        residuals(m),
+        lag = h,
+        type = "Ljung-Box",
+        fitdf = sum(m$arma[1:4])
+      )$p.value
+    }
+  )
+}
+
+print(comparacion_ljung)
+
+
+# ACF de residuos cuadrados para ambos modelos
+
+par_anterior <- par(mfrow = c(1, 2))
+
+acf(
+  as.numeric(residuals(modelo_5_pulso))^2,
+  lag.max = 36,
+  main = "Residuos cuadrados - SARIMA M5",
+  xlab = "Rezago (meses)"
+)
+
+acf(
+  as.numeric(residuals(modelo_reg_12_pulso))^2,
+  lag.max = 36,
+  main = "Residuos cuadrados - Regresion ARMA(1,2)",
+  xlab = "Rezago (meses)"
+)
+
+par(par_anterior)
+
+#LJUNG-BOX RESIDUOS CUADRADOS
+
+modelos <- list(
+  M5_pulso = modelo_5_pulso,
+  Reg_12_pulso = modelo_reg_12_pulso
+)
+
+rezagos_cuadrados <- c(1, 6, 12, 18, 24, 36)
+
+ljung_cuadrados <- data.frame(
+  rezago = rezagos_cuadrados
+)
+
+for (nombre in names(modelos)) {
+  
+  residuos_cuadrados <- as.numeric(
+    residuals(modelos[[nombre]])
+  )^2
+  
+  ljung_cuadrados[[nombre]] <- sapply(
+    rezagos_cuadrados,
+    function(h) {
+      Box.test(
+        residuos_cuadrados,
+        lag = h,
+        type = "Ljung-Box",
+        fitdf = 0
+      )$p.value
+    }
+  )
+}
+
+print(ljung_cuadrados)
+#El M5 presenta evidencia de autocorrelación en el rezago 1
+#pero no en los contrastes de rezagos mayores
+#La regresión no rechaza en ninguno de los rezagos
+
+#BACKTESTING INTERNO
+
+# 1. Fijar de antemano tres cortes y un horizonte identico de 24 meses.
+# Corte 2017: pronostica 2018-2019.
+# Corte 2019: pronostica 2020-2021.
+# Corte 2021: pronostica 2022-2023.
+cortes_backtest <- c(2017L, 2019L, 2021L)
+h_backtest <- 24L
+
+stopifnot(
+  length(entreno_log) == 228L,
+  length(entreno) == 228L,
+  nrow(pulso) == length(entreno_log),
+  identical(colnames(pulso), "marzo_2010"),
+  all(as.numeric(entreno) > 0)
+)
+
+# 2. Conversion a GWh igual a la usada en la validacion final.
+# Intervalos: exponencial de los limites en escala logaritmica.
+# Pronostico puntual: aproximacion lognormal para la media de GWh.
+backtest_a_gwh <- function(fc_log) {
+  mu <- as.numeric(fc_log$mean)
+  li <- as.numeric(fc_log$lower[, 1])
+  ls <- as.numeric(fc_log$upper[, 1])
+  se <- (ls - li) / (2 * qnorm(0.975))
+  data.frame(
+    pronostico = exp(mu + 0.5 * se^2),
+    limite_inferior = exp(li),
+    limite_superior = exp(ls)
+  )
+}
+
+# 3. Para cada corte, reestimar ambos modelos sin mirar el tramo pronosticado.
+ejecutar_corte <- function(anio_corte) {
+  y_hist <- window(entreno_log, end = c(anio_corte, 12))
+  y_real <- window(entreno,
+                   start = c(anio_corte + 1L, 1),
+                   end = c(anio_corte + 2L, 12))
+  
+  n_hist <- length(y_hist)
+  stopifnot(length(y_real) == h_backtest)
+  
+  # Pulso observado historicamente, en marzo de 2010.
+  pulso_hist <- pulso[seq_len(n_hist), , drop = FALSE]
+  pulso_fut <- matrix(0L, nrow = h_backtest, ncol = 1L,
+                      dimnames = list(NULL, "marzo_2010"))
+  stopifnot(sum(pulso_hist) == 1L)
+  
+  # Tendencia y meses para la regresion, SOLO en el tramo historico.
+  datos_hist <- data.frame(
+    tendencia = seq_len(n_hist),
+    mes = factor(as.integer(cycle(y_hist)), levels = 1:12)
+  )
+  X_hist <- model.matrix(~ tendencia + mes, data = datos_hist)[,
+                                                               -1, drop = FALSE]
+  
+  # Regresores futuros conocidos: fechas y tendencia; NO GWh reales.
+  datos_fut <- data.frame(
+    tendencia = seq.int(n_hist + 1L, length.out = h_backtest),
+    mes = factor(rep(1:12, length.out = h_backtest), levels = 1:12)
+  )
+  X_fut <- model.matrix(~ tendencia + mes, data = datos_fut)[,
+                                                             -1, drop = FALSE]
+  stopifnot(identical(colnames(X_hist), colnames(X_fut)))
+  
+  # Modelo M5: misma especificacion que el ajuste final.
+  ajuste_m5 <- forecast::Arima(
+    y_hist,
+    order = c(0, 1, 2),
+    seasonal = list(order = c(1, 0, 1), period = 12),
+    xreg = pulso_hist,
+    include.drift = FALSE,
+    method = "ML"
+  )
+  
+  # Regresion con tendencia + efectos mensuales y errores ARMA(1,2).
+  ajuste_reg <- forecast::Arima(
+    y_hist,
+    order = c(1, 0, 2),
+    xreg = cbind(X_hist, pulso_hist),
+    include.mean = TRUE,
+    include.drift = FALSE,
+    method = "ML"
+  )
+  
+  # Pronosticar 24 meses DESDE EL CORTE. Sin actualizar con datos futuros.
+  fc_m5 <- forecast::forecast(
+    ajuste_m5, h = h_backtest, xreg = pulso_fut, level = 95
+  )
+  fc_reg <- forecast::forecast(
+    ajuste_reg, h = h_backtest,
+    xreg = cbind(X_fut, pulso_fut), level = 95
+  )
+  gwh_m5 <- backtest_a_gwh(fc_m5)
+  gwh_reg <- backtest_a_gwh(fc_reg)
+  
+  # Reunir predicciones para evaluar SOLO despues de pronosticar.
+  data.frame(
+    corte = anio_corte,
+    fecha = seq.Date(
+      from = as.Date(sprintf("%d-01-01", anio_corte + 1L)),
+      by = "month", length.out = h_backtest
+    ),
+    horizonte = seq_len(h_backtest),
+    Real_GWh = as.numeric(y_real),
+    M5_GWh = gwh_m5$pronostico,
+    M5_LI95 = gwh_m5$limite_inferior,
+    M5_LS95 = gwh_m5$limite_superior,
+    Reg_GWh = gwh_reg$pronostico,
+    Reg_LI95 = gwh_reg$limite_inferior,
+    Reg_LS95 = gwh_reg$limite_superior
+  )
+}
+
+# 4. Ejecutar los tres cortes y reunir 72 pronosticos por modelo.
+resultados_por_corte <- lapply(cortes_backtest, ejecutar_corte)
+predicciones_backtest <- do.call(rbind, resultados_por_corte)
+row.names(predicciones_backtest) <- NULL
+stopifnot(nrow(predicciones_backtest) == 72L)
+
+# 5. Calcular errores de cada corte y del conjunto de 72 pronosticos.
+metricas_backtest <- function(datos, nombre, col_pred, col_li, col_ls,
+                              etiqueta_corte) {
+  real <- datos$Real_GWh
+  pred <- datos[[col_pred]]
+  li <- datos[[col_li]]
+  ls <- datos[[col_ls]]
+  error <- real - pred
+  data.frame(
+    Corte = etiqueta_corte,
+    Modelo = nombre,
+    RMSE_GWh = sqrt(mean(error^2)),
+    MAE_GWh = mean(abs(error)),
+    MAPE_pct = 100 * mean(abs(error / real)),
+    Cobertura_95_pct = 100 * mean(real >= li & real <= ls),
+    Meses_cubiertos = sum(real >= li & real <= ls),
+    Total_meses = length(real),
+    Ancho_promedio_IP95_GWh = mean(ls - li)
+  )
+}
+
+metricas_dos_modelos <- function(datos, etiqueta_corte) {
+  rbind(
+    metricas_backtest(datos, "M5_pulso", "M5_GWh", "M5_LI95",
+                      "M5_LS95", etiqueta_corte),
+    metricas_backtest(datos, "Reg_12_pulso", "Reg_GWh", "Reg_LI95",
+                      "Reg_LS95", etiqueta_corte)
+  )
+}
+
+metricas_por_corte <- do.call(rbind, lapply(resultados_por_corte, function(df) {
+  metricas_dos_modelos(df, as.character(df$corte[1]))
+}))
+row.names(metricas_por_corte) <- NULL
+
+# RMSE global: raiz del promedio de TODOS los errores al cuadrado.
+# No se promedian los tres RMSE individuales.
+metricas_globales <- metricas_dos_modelos(predicciones_backtest, "Global_72_meses")
+
+cat("\n--- METRICAS POR CORTE (24 MESES) ---\n")
+print(metricas_por_corte, row.names = FALSE)
+cat("\n--- METRICAS GLOBALES (72 PRONOSTICOS) ---\n")
+print(metricas_globales, row.names = FALSE)
+
+# 6. Grafico opcional: valores reales y dos pronosticos en cada corte.
+par_anterior_backtest <- par(mfrow = c(3, 1), mar = c(3.5, 4.5, 3, 1))
+for (df in resultados_por_corte) {
+  plot(df$fecha, df$Real_GWh, type = "l", col = "black", lwd = 2,
+       ylim = range(df$Real_GWh, df$M5_GWh, df$Reg_GWh),
+       main = paste("Backtesting: corte diciembre", df$corte[1]),
+       xlab = "Fecha", ylab = "GWh")
+  lines(df$fecha, df$M5_GWh, col = "blue", lwd = 2, lty = 2)
+  lines(df$fecha, df$Reg_GWh, col = "red", lwd = 2, lty = 2)
+  legend("topleft", legend = c("Real", "M5 con pulso", "Regresion con pulso"),
+         col = c("black", "blue", "red"), lty = c(1, 2, 2),
+         lwd = 2, bty = "n", cex = 0.8)
+}
+par(par_anterior_backtest)
+#M5 presentó menor RMSE en los tres cortes (165.84 vs. 243.37 GWh global),
+# por lo que se selecciona el SARIMA M5 con pulso.
 
 #PREDICCIÓN
 #regresores futuros
