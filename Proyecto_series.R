@@ -875,6 +875,7 @@ par(par_anterior_backtest)
 # por lo que se selecciona el SARIMA M5 con pulso.
 
 #PREDICCIÓN
+h <- 24L  # Enero de 2024 a diciembre de 2025
 #regresores futuros
 datos_reg_futuro <- data.frame(
   tendencia = seq.int(length(entreno_log) + 1L, length.out = h),
@@ -1030,4 +1031,30 @@ grafico_predicciones <- ggplot(datos_grafico, aes(x = Fecha)) +
 
 print(grafico_predicciones)
 
+# GRÁFICO DE VALIDACIÓN: M5 CON PULSO ---------------------------------------
+grafico_m5 <- ggplot(datos_grafico, aes(x = Fecha)) +
+  geom_ribbon(aes(ymin = M5_LI95_GWh, ymax = M5_LS95_GWh), fill = "#DBCBE4") +
+  geom_line(aes(y = M5_pronostico_GWh, colour = "Pronóstico M5"),
+            linewidth = 1, linetype = "dashed") +
+  geom_line(aes(y = Real_GWh, colour = "Observado"), linewidth = 1) +
+  geom_point(aes(y = Real_GWh), colour = "#192E40", size = 1.6) +
+  scale_colour_manual(
+    name = NULL,
+    values = c("Observado" = "#192E40", "Pronóstico M5" = "#75296A")
+  ) +
+  scale_x_date(
+    breaks = as.Date(c("2024-01-01", "2024-07-01", "2025-01-01",
+                       "2025-07-01", "2025-12-01")),
+    labels = c("Ene 2024", "Jul 2024", "Ene 2025", "Jul 2025", "Dic 2025"),
+    expand = expansion(mult = c(0.05, 0.06))
+  ) +
+  labs(x = NULL, y = "Generación (GWh)",
+       caption = "Banda sombreada: intervalo de predicción del 95 %") +
+  theme_minimal(base_size = 13) +
+  theme(legend.position = "top", legend.margin = margin(0, 0, 0, 0),
+        panel.grid.minor = element_blank())
 
+print(grafico_m5)
+ggsave("validacion_M5.pdf", grafico_m5, width = 8.5, height = 3.25,
+       device = grDevices::cairo_pdf)
+ggsave("validacion_M5.png", grafico_m5, width = 8.5, height = 3.25, dpi = 155)
